@@ -2,7 +2,9 @@
 // Copyright (C) 2026 TheIntroDB
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using TheIntroDB.Api;
 using Xunit;
 
@@ -109,6 +111,41 @@ public class TheIntroDbNotFoundCacheTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void ExplicitTtlBecomesTheStoredExpiry()
+    {
+        var path = GetTempCachePath();
+        try
+        {
+            var cache = new TheIntroDbNotFoundCache(path);
+            // A recently aired item is remembered for days, not for the 14-day default.
+            cache.RememberNotFound("ep:tvdb:1396:1:1", TimeSpan.FromDays(2));
+            cache.Save();
+
+            var persisted = JsonSerializer.Deserialize<Dictionary<string, DateTime>>(File.ReadAllText(path));
+            Assert.NotNull(persisted);
+            Assert.True(persisted!.TryGetValue("ep:tvdb:1396:1:1", out var expiresUtc));
+            Assert.InRange((expiresUtc - DateTime.UtcNow).TotalDays, 1.9, 2.0);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-60)]
+    public void NonPositiveTtlRecordsNothing(int ttlSeconds)
+    {
+        // An entry that expires the moment it is written would only make the item look
+        // cached while it is requested again on the next scan.
+        var cache = new TheIntroDbNotFoundCache(null);
+        cache.RememberNotFound("mov:tmdb:603", TimeSpan.FromSeconds(ttlSeconds));
+
+        Assert.False(cache.TryGetHit("mov:tmdb:603"));
     }
 
     private static string GetTempCachePath()

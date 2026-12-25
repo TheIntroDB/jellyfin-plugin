@@ -87,6 +87,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool EnableOnDemandFetch { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets after how many days an item that recently aired is looked up again when
+    /// TheIntroDB had no data for it. Segments for a new episode usually arrive in the days
+    /// right after it airs, so waiting the full <see cref="Api.NotFoundRetryPolicy.DefaultRetryDays"/>
+    /// means the markers arrive after the episode was watched. 0 always waits the default.
+    /// </summary>
+    public int RecentEpisodeRetryDays { get; set; } = 2;
+
+    /// <summary>
     /// Gets or sets after how many days this plugin's own segments of an item are fetched again,
     /// so corrected submissions arrive although <see cref="IgnoreMediaWithExistingSegments"/> is on.
     /// 0 never refreshes them.
