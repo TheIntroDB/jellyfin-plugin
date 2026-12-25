@@ -100,6 +100,11 @@
                             <input id="RefreshAfterDays" name="RefreshAfterDays" type="number" min="0" step="1" is="emby-input" />
                             <div class="fieldDescription">Items with segments from TheIntroDB are fetched again after this many days, so corrected submissions arrive. Segments of other providers are never replaced. 0 never refreshes.</div>
                         </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="RecentEpisodeRetryDays">Retry recently aired episodes after (days)</label>
+                            <input id="RecentEpisodeRetryDays" name="RecentEpisodeRetryDays" type="number" min="0" max="365" step="1" is="emby-input" />
+                            <div class="fieldDescription">TheIntroDB rarely has segments for an episode right when it airs; submissions arrive in the days after. An item that premiered within the last 14 days is looked up again after this many days instead of 14. Default 2. 0 always waits 14 days.</div>
+                        </div>
                         <div class="checkboxContainer checkboxContainer-withDescription">
                             <label class="emby-checkbox-label">
                                 <input id="EnableOnDemandFetch" name="EnableOnDemandFetch" type="checkbox" is="emby-checkbox" />
@@ -1276,6 +1281,7 @@
                                 document.querySelector('#IgnoreMediaWithExistingSegments').checked = config.IgnoreMediaWithExistingSegments !== false;
                                 document.querySelector('#EnableOnDemandFetch').checked = config.EnableOnDemandFetch !== false;
                                 document.querySelector('#RefreshAfterDays').value = config.RefreshAfterDays ?? 30;
+                                document.querySelector('#RecentEpisodeRetryDays').value = config.RecentEpisodeRetryDays ?? 2;
                                 document.querySelector('#EnableAnonymousUsageReporting').checked = config.EnableAnonymousUsageReporting !== false;
                                 if (apiKeyInput.value) {
                                     return validateApiKey(apiKeyInput.value, true);
@@ -1418,6 +1424,12 @@
                             config.EnableOnDemandFetch = document.querySelector('#EnableOnDemandFetch').checked;
                             var refreshAfterDays = parseInt(document.querySelector('#RefreshAfterDays').value, 10);
                             config.RefreshAfterDays = isNaN(refreshAfterDays) || refreshAfterDays < 0 ? 30 : refreshAfterDays;
+                            // valueAsNumber, not parseInt: a number input accepts "1e1", which
+                            // parseInt reads as 1 while the field shows 10.
+                            var recentEpisodeRetryDays = document.querySelector('#RecentEpisodeRetryDays').valueAsNumber;
+                            config.RecentEpisodeRetryDays = isNaN(recentEpisodeRetryDays) || recentEpisodeRetryDays < 0
+                                ? 2
+                                : Math.min(Math.floor(recentEpisodeRetryDays), 365);
                             config.EnableAnonymousUsageReporting = document.querySelector('#EnableAnonymousUsageReporting').checked;
                             ApiClient.updatePluginConfiguration(pluginUniqueId, config).then(function (result) {
                                 Dashboard.processPluginConfigurationUpdateResult(result);

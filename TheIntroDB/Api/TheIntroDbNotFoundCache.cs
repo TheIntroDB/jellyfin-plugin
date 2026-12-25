@@ -22,9 +22,12 @@ public sealed class TheIntroDbNotFoundCache
 {
     /// <summary>
     /// How long a not-found answer is trusted before the item is re-checked
-    /// (new submissions may appear at any time).
+    /// (new submissions may appear at any time). The wait a <c>GET /media</c> answer
+    /// lasts is usually decided per item by <see cref="NotFoundRetryPolicy.RetryDelay"/>,
+    /// which shortens it for recently aired items; this is what a caller that has no
+    /// premiere date to go by gets.
     /// </summary>
-    public static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(14);
+    public static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(NotFoundRetryPolicy.DefaultRetryDays);
 
     private const int FlushThreshold = 500;
 
@@ -124,10 +127,28 @@ public sealed class TheIntroDbNotFoundCache
     }
 
     /// <summary>
-    /// Records a not-found answer for the given lookup identity.
+    /// Records a not-found answer for the given lookup identity, for the default wait.
     /// </summary>
     /// <param name="key">Lookup identity (e.g. "ep:tmdb:1396:1:1").</param>
     public void RememberNotFound(string key) => Remember(key, DefaultTtl);
+
+    /// <summary>
+    /// Records a not-found answer for the given lookup identity for a specific wait.
+    /// </summary>
+    /// <param name="key">Lookup identity (e.g. "ep:tmdb:1396:1:1").</param>
+    /// <param name="ttl">
+    /// How long the answer is trusted. A non-positive wait records nothing, since an
+    /// entry that expires on arrival would only make the item look cached.
+    /// </param>
+    public void RememberNotFound(string key, TimeSpan ttl)
+    {
+        if (ttl <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        Remember(key, ttl);
+    }
 
     /// <summary>
     /// Records an entry for the given key that holds for <paramref name="ttl"/>.

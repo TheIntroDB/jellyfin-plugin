@@ -96,6 +96,14 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
             return Array.Empty<MediaSegmentDto>();
         }
 
+        // How long an answer of "no data" holds for this item. Recently aired episodes
+        // and movies are re-checked sooner than the default, because submissions for them
+        // usually arrive in the days right after they air (emby-plugin#40).
+        var retryDelay = NotFoundRetryPolicy.RetryDelay(
+            item.PremiereDate,
+            DateTime.UtcNow,
+            config.RecentEpisodeRetryDays);
+
         var selectedShowIds = GetSelectedShowIds(config);
         var selectedLibraryIds = GetSelectedLibraryIds(config);
         if (selectedShowIds.Count > 0 || selectedLibraryIds.Count > 0)
@@ -197,13 +205,13 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         if ((!tmdbId.HasValue || tmdbId.Value <= 0) && (!tvdbId.HasValue || tvdbId.Value <= 0) && string.IsNullOrWhiteSpace(imdbId))
         {
             _logger.LogWarning("Early exit: no TmdbId, TvdbId, or ImdbId for {Name}", item.Name);
-            return RememberNotFoundAndReturnEmpty(request);
+            return RememberNotFoundAndReturnEmpty(request, retryDelay);
         }
 
         if (!isMovie && (!season.HasValue || !episode.HasValue))
         {
             _logger.LogWarning("Early exit: TV episode missing season/episode for {Name}", item.Name);
-            return RememberNotFoundAndReturnEmpty(request);
+            return RememberNotFoundAndReturnEmpty(request, retryDelay);
         }
 
         var refreshKey = $"item:{request.ItemId:N}";
@@ -311,7 +319,7 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
             }
 
             _logger.LogInformation("TheIntroDB API returned no data for {Name}", item.Name);
-            TheIntroDbNotFoundCache.Instance.RememberNotFound(cacheKey);
+            TheIntroDbNotFoundCache.Instance.RememberNotFound(cacheKey, retryDelay);
             return Array.Empty<MediaSegmentDto>();
         }
 
@@ -361,6 +369,43 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         var recapCount = segments.Count(s => s.Type == MediaSegmentType.Recap);
         var creditsCount = segments.Count(s => s.Type == MediaSegmentType.Outro);
         var previewCount = segments.Count(s => s.Type == MediaSegmentType.Preview);
+
+        if (segments.Count == 0)
+        {
+            // A 200 that leaves nothing to store is still an answer. It used to be
+            // neither stored nor remembered, so nothing about the item changed and every
+            // scan requested it again — most of a large library's lookups were these
+            // (emby-plugin#41). Remember it like a 404, on the item's own retry schedule.
+            //
+            // A record only counts as data when it has a usable range: the API sends 0/0
+            // for a segment it has confirmed absent, which is exactly the nothing-to-store
+            // answer this is about.
+            //
+            // Two answers stay unremembered, because they depend on something other than
+            // what the API holds: a usable record of an enabled type, which only
+            // AddSegment can have dropped (no end and no runtime, or a start past the
+            // media end — the API also picks a release version by duration), and a usable
+            // record only of types the settings disable, since enabling one of those has
+            // to fetch the item straight away.
+            var hasRuntimeDependentData = HasUsableRecords(media, config, enabled: true);
+            var hasDataForDisabledTypes = HasUsableRecords(media, config, enabled: false);
+
+            if (!hasRuntimeDependentData && !hasDataForDisabledTypes)
+            {
+                TheIntroDbNotFoundCache.Instance.RememberNotFound(cacheKey, retryDelay);
+                _logger.LogDebug(
+                    "TheIntroDB API returned no usable segments for {Name}; not requesting it again until {Until} UTC",
+                    item.Name,
+                    DateTime.UtcNow.Add(retryDelay));
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "TheIntroDB API holds segments for {Name} that depend on the item's runtime or on disabled segment types; not remembering it",
+                    item.Name);
+            }
+        }
+
         Plugin.AnonymousUsageReporter.TrackEvent(
             Plugin.Instance,
             "segments_generated",
@@ -431,12 +476,14 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         return (request.ExistingSegments ?? Array.Empty<MediaSegmentDto>()).ToList();
     }
 
-    private static MediaSegmentDto[] RememberNotFoundAndReturnEmpty(MediaSegmentGenerationRequest request)
+    private static MediaSegmentDto[] RememberNotFoundAndReturnEmpty(
+        MediaSegmentGenerationRequest request,
+        TimeSpan retryDelay)
     {
         // Items without any provider id (or without season/episode) are
         // deterministic no-data lookups: remember them so every scan stops
-        // re-checking them. The TTL re-checks in case metadata is added later.
-        TheIntroDbNotFoundCache.Instance.RememberNotFound($"item:{request.ItemId:N}");
+        // re-checking them. The wait re-checks in case metadata is added later.
+        TheIntroDbNotFoundCache.Instance.RememberNotFound($"item:{request.ItemId:N}", retryDelay);
         return Array.Empty<MediaSegmentDto>();
     }
 
@@ -741,6 +788,51 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether a segment list carries at least one record with a usable range.
+    /// </summary>
+    /// <remarks>
+    /// Record presence alone is not data: the API answers <c>0/0</c> for a segment it has
+    /// confirmed absent, which carries nothing to store and must not keep an item from
+    /// being remembered as empty (emby-plugin#41).
+    /// </remarks>
+    /// <param name="stamps">The response's list for one segment type.</param>
+    /// <param name="endRequired">True for intro/recap, whose end is required.</param>
+    /// <returns>Whether a usable record exists.</returns>
+    internal static bool HasUsableStamp(IEnumerable<SegmentTimestamp>? stamps, bool endRequired)
+    {
+        if (stamps is null)
+        {
+            return false;
+        }
+
+        foreach (var stamp in stamps)
+        {
+            if (stamp is not null && stamp.HasValidRange(endRequired))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the response holds a usable record for segment types the settings
+    /// currently enable, or (with <paramref name="enabled"/> false) disable.
+    /// </summary>
+    /// <param name="media">The parsed response.</param>
+    /// <param name="config">The plugin configuration holding the type toggles.</param>
+    /// <param name="enabled">Which half of the toggles to look at.</param>
+    /// <returns>Whether a usable record exists for that half.</returns>
+    internal static bool HasUsableRecords(MediaResponse media, PluginConfiguration config, bool enabled)
+    {
+        return (config.EnableIntro == enabled && HasUsableStamp(media.Intro, endRequired: true))
+            || (config.EnableRecap == enabled && HasUsableStamp(media.Recap, endRequired: true))
+            || (config.EnableCredits == enabled && HasUsableStamp(media.Credits, endRequired: false))
+            || (config.EnablePreview == enabled && HasUsableStamp(media.Preview, endRequired: false));
     }
 
     private static void AddSegment(
