@@ -110,15 +110,6 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
             ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond
             : null;
 
-        var itemKey = BuildItemKey(request.ItemId);
-        if (TheIntroDbNotFoundCache.Instance.TryGetHit(itemKey))
-        {
-            // Remembered by the missing-id exits below: the item had no provider id, or no
-            // season/episode, the last time it was looked at.
-            _logger.LogDebug("Skipping {Name}: known to carry no usable ids (cached)", item.Name);
-            return Array.Empty<MediaSegmentDto>();
-        }
-
         var selectedShowIds = GetSelectedShowIds(config);
         var selectedLibraryIds = GetSelectedLibraryIds(config);
         if (selectedShowIds.Count > 0 || selectedLibraryIds.Count > 0)
@@ -220,13 +211,13 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         if ((!tmdbId.HasValue || tmdbId.Value <= 0) && (!tvdbId.HasValue || tvdbId.Value <= 0) && string.IsNullOrWhiteSpace(imdbId))
         {
             _logger.LogWarning("Early exit: no TmdbId, TvdbId, or ImdbId for {Name}", item.Name);
-            return RememberNotFoundAndReturnEmpty(request, retryDelay);
+            return RememberNotFoundAndReturnEmpty(request);
         }
 
         if (!isMovie && (!season.HasValue || !episode.HasValue))
         {
             _logger.LogWarning("Early exit: TV episode missing season/episode for {Name}", item.Name);
-            return RememberNotFoundAndReturnEmpty(request, retryDelay);
+            return RememberNotFoundAndReturnEmpty(request);
         }
 
         var refreshKey = $"item:{request.ItemId:N}";
@@ -274,11 +265,12 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
 
         // Two kinds of remembered answer. A 404 is keyed by media identity: it means the
         // media has no submissions at all, whichever release a request describes. An empty
-        // answer is keyed by the exact request that produced it (media identity plus
-        // duration), because the API selects a release version by duration — one release
-        // answering nothing does not speak for another copy of the same episode, or for
-        // this item once its runtime is corrected.
-        var emptyAnswerKey = BuildEmptyAnswerKey(cacheKey, durationMs);
+        // answer is keyed by the exact request that produced it (media identity, duration,
+        // and whether an API key was in use), because the API selects a release version by
+        // duration — one release answering nothing does not speak for another copy of the
+        // same episode — and a signed-in lookup can return the key holder's pending
+        // submissions where an anonymous one returns nothing.
+        var emptyAnswerKey = BuildEmptyAnswerKey(cacheKey, durationMs, !string.IsNullOrWhiteSpace(config.ApiKey));
         if (TheIntroDbNotFoundCache.Instance.TryGetHit(cacheKey))
         {
             _logger.LogDebug("Skipping {Name}: known not found in TheIntroDB (cached 404)", item.Name);
@@ -501,36 +493,32 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         return (request.ExistingSegments ?? Array.Empty<MediaSegmentDto>()).ToList();
     }
 
-    private static MediaSegmentDto[] RememberNotFoundAndReturnEmpty(
-        MediaSegmentGenerationRequest request,
-        TimeSpan retryDelay)
+    private static MediaSegmentDto[] RememberNotFoundAndReturnEmpty(MediaSegmentGenerationRequest request)
     {
-        // Items without any provider id (or without season/episode) are
-        // deterministic no-data lookups: remember them so every scan stops
-        // re-checking them. The wait re-checks in case metadata is added later.
-        TheIntroDbNotFoundCache.Instance.RememberNotFound(BuildItemKey(request.ItemId), retryDelay);
+        // An item with no provider id (or no season/episode) is a local early exit that
+        // sends no request, so it is not cached: a remembered miss would keep overriding
+        // the metadata download that supplies those ids — the very event that makes the
+        // next lookup possible — for up to the full retry interval. Re-running the local
+        // checks on the next scan costs nothing.
         return Array.Empty<MediaSegmentDto>();
     }
-
-    /// <summary>
-    /// Cache key of an item whose ids were unusable the last time it was looked at.
-    /// </summary>
-    /// <param name="itemId">Jellyfin id of the item.</param>
-    /// <returns>The cache key.</returns>
-    internal static string BuildItemKey(Guid itemId) => $"item:{itemId:N}";
 
     /// <summary>
     /// Cache key of an empty (no usable segments) answer to one exact lookup.
     /// </summary>
     /// <remarks>
-    /// The duration belongs to the key because the API selects a release version by it: an
-    /// empty answer for one release does not say that another copy of the same episode, or
-    /// this item after a runtime correction, would answer empty too.
+    /// The request, not just the media, identifies the answer. The duration belongs to the
+    /// key because the API selects a release version by it, and whether an API key was used
+    /// belongs to it because a signed-in lookup returns the key holder's pending
+    /// submissions where an anonymous one answers nothing: without that part, saving a key
+    /// would leave the operator's own new episodes vetoed until the entries lapsed.
     /// </remarks>
     /// <param name="lookupKey">The media identity of the lookup.</param>
     /// <param name="durationMs">The duration the request carried, if any.</param>
+    /// <param name="hasApiKey">Whether the request was made with an API key.</param>
     /// <returns>The cache key.</returns>
-    internal static string BuildEmptyAnswerKey(string lookupKey, long? durationMs) => $"{lookupKey}:d{durationMs ?? 0}";
+    internal static string BuildEmptyAnswerKey(string lookupKey, long? durationMs, bool hasApiKey)
+        => $"{lookupKey}:d{durationMs ?? 0}{(hasApiKey ? ":k" : string.Empty)}";
 
     internal static string BuildNotFoundKey(bool isMovie, int? tmdbId, int? tvdbId, string? imdbId, int? season, int? episode, string? mapping, long? tvdbEpisodeId)
     {

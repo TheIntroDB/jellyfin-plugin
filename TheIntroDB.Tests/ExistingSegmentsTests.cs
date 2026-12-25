@@ -84,30 +84,24 @@ public class ExistingSegmentsTests
     }
 
     [Fact]
-    public void EmptyAnswerKeyIsScopedToTheRequestDuration()
+    public void EmptyAnswerKeyIsScopedToTheRequestThatProducedIt()
     {
-        // The API selects a release version by duration, so an empty answer for one release
-        // must not answer for another copy of the episode, nor for this item once its
-        // runtime is corrected. The key therefore carries the duration and is never the
-        // bare media identity the 404 uses.
+        // The API selects a release version by duration and returns the key holder's
+        // pending submissions only when a key is sent, so neither an empty answer for one
+        // release nor one obtained anonymously speaks for another request. The key is never
+        // the bare media identity the 404 uses.
         const string lookupKey = "episode:tvdb:1396:1:1";
-        var withRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000);
-        var otherRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_440_000);
-        var noRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, null);
+        var anonymised = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000, hasApiKey: false);
+        var signedIn = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000, hasApiKey: true);
+        var otherRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_440_000, hasApiKey: false);
+        var noRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, null, hasApiKey: false);
 
-        Assert.NotEqual(withRuntime, otherRuntime);
-        Assert.NotEqual(withRuntime, noRuntime);
-        Assert.NotEqual(lookupKey, withRuntime);
+        Assert.NotEqual(anonymised, signedIn);
+        Assert.NotEqual(anonymised, otherRuntime);
+        Assert.NotEqual(anonymised, noRuntime);
+        Assert.NotEqual(lookupKey, anonymised);
         Assert.NotEqual(lookupKey, noRuntime);
-        Assert.Equal(withRuntime, TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000));
-    }
-
-    [Fact]
-    public void ItemKeyIsSharedByTheWriterAndTheReader()
-    {
-        var itemId = Guid.NewGuid();
-
-        Assert.Equal($"item:{itemId:N}", TheIntroDbSegmentProvider.BuildItemKey(itemId));
+        Assert.Equal(anonymised, TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000, hasApiKey: false));
     }
 
     [Theory]
