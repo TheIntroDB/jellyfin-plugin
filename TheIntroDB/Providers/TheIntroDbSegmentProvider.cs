@@ -104,6 +104,21 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
             DateTime.UtcNow,
             config.RecentEpisodeRetryDays);
 
+        // The duration goes out with the request (the API selects a release version by it),
+        // so it is resolved once here and used for both the lookup and its cache key.
+        long? durationMs = item.RunTimeTicks.HasValue && item.RunTimeTicks.Value > 0
+            ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond
+            : null;
+
+        var itemKey = BuildItemKey(request.ItemId);
+        if (TheIntroDbNotFoundCache.Instance.TryGetHit(itemKey))
+        {
+            // Remembered by the missing-id exits below: the item had no provider id, or no
+            // season/episode, the last time it was looked at.
+            _logger.LogDebug("Skipping {Name}: known to carry no usable ids (cached)", item.Name);
+            return Array.Empty<MediaSegmentDto>();
+        }
+
         var selectedShowIds = GetSelectedShowIds(config);
         var selectedLibraryIds = GetSelectedLibraryIds(config);
         if (selectedShowIds.Count > 0 || selectedLibraryIds.Count > 0)
@@ -257,18 +272,28 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
             return GetExistingSegments(request);
         }
 
+        // Two kinds of remembered answer. A 404 is keyed by media identity: it means the
+        // media has no submissions at all, whichever release a request describes. An empty
+        // answer is keyed by the exact request that produced it (media identity plus
+        // duration), because the API selects a release version by duration — one release
+        // answering nothing does not speak for another copy of the same episode, or for
+        // this item once its runtime is corrected.
+        var emptyAnswerKey = BuildEmptyAnswerKey(cacheKey, durationMs);
         if (TheIntroDbNotFoundCache.Instance.TryGetHit(cacheKey))
         {
             _logger.LogDebug("Skipping {Name}: known not found in TheIntroDB (cached 404)", item.Name);
             return Array.Empty<MediaSegmentDto>();
         }
 
-        _logger.LogInformation("Fetching from TheIntroDB API: tmdbId={TmdbId}, tvdbId={TvdbId}, imdbId={ImdbId}, isMovie={IsMovie}, season={Season}, episode={Episode}, order={Order}, tvdbEpisodeId={TvdbEpisodeId}", tmdbId, tvdbId, imdbId, isMovie, season, episode, mapping ?? "default", tvdbEpisodeId);
+        if (TheIntroDbNotFoundCache.Instance.TryGetHit(emptyAnswerKey))
+        {
+            _logger.LogDebug("Skipping {Name}: known to have no usable segments for this duration (cached)", item.Name);
+            return Array.Empty<MediaSegmentDto>();
+        }
+
+        _logger.LogInformation("Fetching from TheIntroDB API: tmdbId={TmdbId}, tvdbId={TvdbId}, imdbId={ImdbId}, isMovie={IsMovie}, season={Season}, episode={Episode}, order={Order}, tvdbEpisodeId={TvdbEpisodeId}, durationMs={DurationMs}", tmdbId, tvdbId, imdbId, isMovie, season, episode, mapping ?? "default", tvdbEpisodeId, durationMs);
         var httpClient = _httpClientFactory.CreateClient();
         var client = new TheIntroDbClient(httpClient, Plugin.Instance, _logger);
-        long? durationMs = item.RunTimeTicks.HasValue && item.RunTimeTicks.Value > 0
-            ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond
-            : null;
         var result = await client.GetMediaAsync(tmdbId, tvdbId, imdbId, isMovie, season, episode, durationMs, cancellationToken, mapping, tvdbEpisodeId).ConfigureAwait(false);
         if (result.IsRateLimited || result.IsError)
         {
@@ -392,7 +417,7 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
 
             if (!hasRuntimeDependentData && !hasDataForDisabledTypes)
             {
-                TheIntroDbNotFoundCache.Instance.RememberNotFound(cacheKey, retryDelay);
+                TheIntroDbNotFoundCache.Instance.RememberNotFound(emptyAnswerKey, retryDelay);
                 _logger.LogDebug(
                     "TheIntroDB API returned no usable segments for {Name}; not requesting it again until {Until} UTC",
                     item.Name,
@@ -483,9 +508,29 @@ public class TheIntroDbSegmentProvider : IMediaSegmentProvider
         // Items without any provider id (or without season/episode) are
         // deterministic no-data lookups: remember them so every scan stops
         // re-checking them. The wait re-checks in case metadata is added later.
-        TheIntroDbNotFoundCache.Instance.RememberNotFound($"item:{request.ItemId:N}", retryDelay);
+        TheIntroDbNotFoundCache.Instance.RememberNotFound(BuildItemKey(request.ItemId), retryDelay);
         return Array.Empty<MediaSegmentDto>();
     }
+
+    /// <summary>
+    /// Cache key of an item whose ids were unusable the last time it was looked at.
+    /// </summary>
+    /// <param name="itemId">Jellyfin id of the item.</param>
+    /// <returns>The cache key.</returns>
+    internal static string BuildItemKey(Guid itemId) => $"item:{itemId:N}";
+
+    /// <summary>
+    /// Cache key of an empty (no usable segments) answer to one exact lookup.
+    /// </summary>
+    /// <remarks>
+    /// The duration belongs to the key because the API selects a release version by it: an
+    /// empty answer for one release does not say that another copy of the same episode, or
+    /// this item after a runtime correction, would answer empty too.
+    /// </remarks>
+    /// <param name="lookupKey">The media identity of the lookup.</param>
+    /// <param name="durationMs">The duration the request carried, if any.</param>
+    /// <returns>The cache key.</returns>
+    internal static string BuildEmptyAnswerKey(string lookupKey, long? durationMs) => $"{lookupKey}:d{durationMs ?? 0}";
 
     internal static string BuildNotFoundKey(bool isMovie, int? tmdbId, int? tvdbId, string? imdbId, int? season, int? episode, string? mapping, long? tvdbEpisodeId)
     {

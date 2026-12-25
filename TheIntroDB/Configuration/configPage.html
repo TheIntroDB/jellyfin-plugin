@@ -103,7 +103,7 @@
                         <div class="inputContainer">
                             <label class="inputLabel inputLabelUnfocused" for="RecentEpisodeRetryDays">Retry recently aired episodes after (days)</label>
                             <input id="RecentEpisodeRetryDays" name="RecentEpisodeRetryDays" type="number" min="0" max="365" step="1" is="emby-input" />
-                            <div class="fieldDescription">TheIntroDB rarely has segments for an episode right when it airs; submissions arrive in the days after. An item that premiered within the last 14 days is looked up again after this many days instead of 14. Default 2. 0 always waits 14 days.</div>
+                            <div class="fieldDescription">TheIntroDB rarely has segments for an episode right when it airs; submissions arrive in the days after. An item that premiered within the last 14 days is looked up again after this many days instead of 14. Default 2. 0 always waits 14 days. Entries already in the not-found cache keep the wait they were recorded with until they lapse; clear that cache to apply a change immediately.</div>
                         </div>
                         <div class="checkboxContainer checkboxContainer-withDescription">
                             <label class="emby-checkbox-label">

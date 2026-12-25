@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TheIntroDB
 
+using System;
 using System.Collections.Generic;
 using TheIntroDB.Api;
 using TheIntroDB.Configuration;
@@ -80,6 +81,33 @@ public class ExistingSegmentsTests
         Assert.True(TheIntroDbSegmentProvider.HasUsableRecords(media, creditsDisabled, enabled: false));
         Assert.False(TheIntroDbSegmentProvider.HasUsableRecords(media, creditsDisabled, enabled: true));
         Assert.False(TheIntroDbSegmentProvider.HasUsableRecords(new MediaResponse(), creditsEnabled, enabled: true));
+    }
+
+    [Fact]
+    public void EmptyAnswerKeyIsScopedToTheRequestDuration()
+    {
+        // The API selects a release version by duration, so an empty answer for one release
+        // must not answer for another copy of the episode, nor for this item once its
+        // runtime is corrected. The key therefore carries the duration and is never the
+        // bare media identity the 404 uses.
+        const string lookupKey = "episode:tvdb:1396:1:1";
+        var withRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000);
+        var otherRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_440_000);
+        var noRuntime = TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, null);
+
+        Assert.NotEqual(withRuntime, otherRuntime);
+        Assert.NotEqual(withRuntime, noRuntime);
+        Assert.NotEqual(lookupKey, withRuntime);
+        Assert.NotEqual(lookupKey, noRuntime);
+        Assert.Equal(withRuntime, TheIntroDbSegmentProvider.BuildEmptyAnswerKey(lookupKey, 1_200_000));
+    }
+
+    [Fact]
+    public void ItemKeyIsSharedByTheWriterAndTheReader()
+    {
+        var itemId = Guid.NewGuid();
+
+        Assert.Equal($"item:{itemId:N}", TheIntroDbSegmentProvider.BuildItemKey(itemId));
     }
 
     [Theory]
